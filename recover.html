@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>글림 데이터 복구</title>
+<style>
+*{box-sizing:border-box;}body{font-family:'Malgun Gothic',sans-serif;background:#f1effc;margin:0;padding:16px;color:#241f47;}
+.wrap{max-width:780px;margin:0 auto;}h1{color:#5a48c4;font-size:21px;margin:0 0 4px;}
+.sub{color:#8b87a8;font-size:13px;margin-bottom:14px;}
+.card{background:#fff;border-radius:16px;padding:16px;box-shadow:0 6px 0 rgba(90,72,196,.10);margin-bottom:12px;}
+.card h2{font-size:15px;color:#5a48c4;margin:0 0 10px;}
+table{width:100%;border-collapse:collapse;font-size:13.5px;}td{padding:5px 4px;border-bottom:1px solid #eee;word-break:break-all;}
+td:first-child{color:#8b87a8;width:42%;}
+button{background:#6a5ae0;color:#fff;border:none;border-radius:12px;padding:12px 16px;font-size:15px;font-family:inherit;box-shadow:0 4px 0 #4b3fb0;margin:6px 6px 0 0;}
+button.alt{background:#fff;color:#5a48c4;border:2px solid #b9aef0;box-shadow:0 4px 0 #ddd8f5;}
+#log{background:#231f36;color:#d8d4ee;border-radius:12px;padding:11px;font-size:12.5px;height:210px;overflow:auto;white-space:pre-wrap;line-height:1.45;}
+.row{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;font-size:13px;}
+input[type=date]{padding:7px;border:2px solid #ddd8f5;border-radius:10px;font-family:inherit;font-size:13px;}
+.ok{color:#2fa85a;font-weight:bold;}.bad{color:#e05555;font-weight:bold;}
+</style></head><body><div class="wrap">
+<h1>글림 데이터 복구 도구</h1>
+<div class="sub">이 브라우저에 남아 있는 기록을 찾아 서버로 다시 보냅니다. 파일럿 때와 같은 방식(같은 QR·같은 앱)으로 연 창에서 실행하세요.</div>
+<div class="card"><h2>1. 진단</h2><table id="diag"></table></div>
+<div class="card"><h2>2. 저장소 내용 (원본 키)</h2><table id="keys"></table></div>
+<div class="card"><h2>3. 전송</h2>
+<div class="row">기간 <input type="date" id="from" value="2026-07-21">~<input type="date" id="to" value="2026-07-22">
+<label><input type="checkbox" id="all"> 전체 기간</label></div>
+<button id="bx" class="alt">① 파일로 내보내기 (먼저 권장)</button>
+<button id="bq">② 미전송 큐 보내기</button>
+<button id="bl">③ 기록 복원 보내기</button>
+</div>
+<div class="card"><h2>4. 진행 상황</h2><div id="log">대기 중…</div></div></div>
+<script>
+'use strict';
+var CFG={url:"https://citntimephlbdmntegia.supabase.co",key:"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNpdG50aW1lcGhsYmRtbnRlZ2lhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ0NTU4MTMsImV4cCI6MjEwMDAzMTgxM30.zN5rpEuQPliwyqxV9I7pBp1hsd1yPc_DO6qTJLQtrlg",table:"glim_l0_events"};
+var L=document.getElementById('log');
+function log(m,c){var d=document.createElement('div');if(c)d.className=c;d.textContent=m;L.appendChild(d);L.scrollTop=L.scrollHeight;}
+function J(v){try{return JSON.parse(v);}catch(e){return null;}}
+function uuid(){return 'rec-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);}
+function isTrial(o){return o&&typeof o==='object'&&('ok' in o)&&(('st' in o)||('stage' in o))&&(('t' in o)||('at' in o));}
+function isQ(o){return o&&typeof o==='object'&&o.row&&(o.table||o.tbl);}
+
+/* 저장소 전수 스캔: 키 이름에 의존하지 않음 + 서랍/백업 내부까지 재귀 */
+var rows=[],queue=[],seen={},keyInfo=[],sid='',dev='';
+function ingest(val,src){
+  var o=J(val); if(!o)return;
+  if(Array.isArray(o)){
+    if(o.length&&isTrial(o[0])){o.forEach(function(r){var k=[r.sid,r.s,r.st||r.stage,r.t||r.at].join('|');if(!seen[k]){seen[k]=1;rows.push(r);}});return 'L0('+o.length+'행)';}
+    if(o.length&&isQ(o[0])){o.forEach(function(it){var k='q'+(it.id||JSON.stringify(it).length+Math.random());if(!seen[k]){seen[k]=1;queue.push(it);}});return '큐('+o.length+'건)';}
+    return '배열('+o.length+')';
+  }
+  if(typeof o==='object'){ /* 서랍·백업: {키:문자열} */
+    var t=[],n=0;
+    Object.keys(o).forEach(function(k2){ if(typeof o[k2]==='string'){var r=ingest(o[k2],src+'>'+k2); if(r&&r.indexOf('L0')===0||r&&r.indexOf('큐')===0){t.push(k2+':'+r);n++;}}});
+    return '보관함'+(t.length?' → '+t.join(', '):'');
+  }
+  return typeof o;
+}
+for(var i=0;i<localStorage.length;i++){
+  var k=localStorage.key(i), v=localStorage.getItem(k);
+  if(k==='glim_sid')sid=v;
+  if(k&&k.indexOf('device')>=0&&String(v).indexOf('dev_')===0)dev=v;
+  var type=ingest(v,k);
+  keyInfo.push([k,(v?v.length:0),type||'-']);
+}
+if(!dev){for(var i=0;i<localStorage.length;i++){var v=localStorage.getItem(localStorage.key(i));if(v&&v.indexOf('dev_')===0){dev=v;break;}}}
+if(!sid&&rows.length)sid=String(rows[0].sid||'');
+
+function dstr(ms){return new Date(ms+9*3600*1000).toISOString().slice(0,10);}
+(function(){
+  var t=document.getElementById('diag'),byDay={};
+  rows.forEach(function(r){var ms=r.t||r.at;if(ms){var d=dstr(ms);byDay[d]=(byDay[d]||0)+1;}});
+  var days=Object.keys(byDay).sort().map(function(d){return d+'('+byDay[d]+')';}).join(' · ')||'없음';
+  var errs={};queue.forEach(function(q){var e=q.last_error||'(시도 전)';errs[e]=(errs[e]||0)+1;});
+  function add(a,b,c){t.innerHTML+='<tr><td>'+a+'</td><td'+(c?' class="'+c+'"':'')+'>'+b+'</td></tr>';}
+  add('학생 번호',sid||'(없음)');
+  add('기기 ID',dev||'(없음)',dev?'ok':'bad');
+  add('미전송 큐',queue.length+'건',queue.length?'ok':'');
+  add('큐 실패 사유',Object.keys(errs).map(function(e){return e+'×'+errs[e];}).join(' / ')||'-',queue.length?'bad':'');
+  add('로컬 기록',rows.length+'행',rows.length?'ok':'bad');
+  add('날짜별',days);
+  var kt=document.getElementById('keys');
+  keyInfo.sort(function(a,b){return b[1]-a[1];}).forEach(function(r){
+    kt.innerHTML+='<tr><td>'+r[0]+'</td><td>'+(r[1]>1024?Math.round(r[1]/1024)+'KB':r[1]+'B')+' · '+r[2]+'</td></tr>';});
+  log('진단 완료 — 키 '+keyInfo.length+'개, 큐 '+queue.length+'건, 기록 '+rows.length+'행');
+})();
+
+function post(row){return fetch(CFG.url+'/rest/v1/'+CFG.table,{method:'POST',
+  headers:{apikey:CFG.key,Authorization:'Bearer '+CFG.key,'Content-Type':'application/json',Prefer:'return=minimal'},
+  body:JSON.stringify(row)}).then(function(r){if(r.status===409)return 'dup';
+  if(!r.ok)return r.text().then(function(t){throw new Error(r.status+': '+t.slice(0,150));});return 'ok';});}
+function inRange(ms){if(document.getElementById('all').checked)return true;var d=dstr(ms);
+  return d>=document.getElementById('from').value&&d<=document.getElementById('to').value;}
+function runSeq(items,fn){var i=0,ok=0,dup=0,fail=0;(function nx(){
+  if(i>=items.length){log('완료 — 성공 '+ok+' / 중복 '+dup+' / 실패 '+fail,fail?'bad':'ok');return;}
+  fn(items[i]).then(function(r){r==='dup'?dup++:ok++;}).catch(function(e){fail++;log(' 실패: '+e.message,'bad');})
+  .then(function(){i++;if(i%10===0)log(' '+i+'/'+items.length+'…');setTimeout(nx,60);});})();}
+
+document.getElementById('bx').addEventListener('click',function(){
+  var b=new Blob([JSON.stringify({sid:sid,device:dev,keys:keyInfo,queue:queue,rows:rows},null,1)],{type:'application/json'});
+  var a=document.createElement('a');a.href=URL.createObjectURL(b);
+  a.download='glim_backup_'+(sid||'x')+'_'+Date.now()+'.json';a.click();
+  log('① 내보내기 완료 — 다운로드 폴더 확인');});
+
+document.getElementById('bq').addEventListener('click',function(){
+  if(!queue.length){log('보낼 큐가 없습니다.');return;}
+  log('② 큐 '+queue.length+'건 전송…');
+  runSeq(queue,function(it){var row=Object.assign({event_id:it.id||uuid(),device_id:dev},it.row);return post(row);});});
+
+document.getElementById('bl').addEventListener('click',function(){
+  var g={};rows.forEach(function(r){var ms=r.t||r.at;if(!ms||!inRange(ms))return;
+    var k=(r.sid||sid)+'|'+r.s+'|'+(r.st||r.stage);(g[k]=g[k]||[]).push(r);});
+  var keys=Object.keys(g);
+  if(!keys.length){log('해당 기간에 복원할 기록이 없습니다. (전체 기간 체크 후 재시도 가능)');return;}
+  log('③ '+keys.length+'판 복원 전송…');
+  runSeq(keys,function(k){
+    var rs=g[k].sort(function(a,b){return (a.t||a.at)-(b.t||b.at);}),f=rs[0],last=rs[rs.length-1];
+    var okN=rs.filter(function(x){return x.ok===1;}).length;
+    var row={event_id:uuid(),device_id:dev,student_id:String(f.sid||sid||''),session_id:String(f.s||''),
+      created_at:new Date(f.t||f.at).toISOString(),
+      payload:{kind:'stage_trials',tv:'s4',recovered:1,recovered_at:Date.now(),
+        sid:String(f.sid||sid||''),session:f.s,stage:(f.st||f.stage),set:f.set,
+        trial_count:rs.length,correct_count:okN,wrong_count:rs.length-okN,
+        accuracy:rs.length?okN/rs.length:0,trials:rs,saved_at:(last.t||last.at)}};
+    return post(row).catch(function(e){if(String(e.message).indexOf('created_at')>=0){delete row.created_at;return post(row);}throw e;});});});
+</script></body></html>
